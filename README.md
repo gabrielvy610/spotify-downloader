@@ -3,6 +3,6 @@ Spotriff is a Spotify downloader site/userscript that lets you download Spotify 
 
 Download from:[https://www.spotriff.com/en](https://www.spotriff.com/en)
 
-![spotiry](https://gabrielvy610.github.io/Spotify-Downloader/images/spotify_show.png)
+![spotiry](https://github.com/gabrielvy610/spotify-downloader/blob/main/images/spotify_show.png)
 
-![spotiry](https://gabrielvy610.github.io/Spotify-Downloader/images/spotriff.png)
+![spotiry](https://github.com/gabrielvy610/spotify-downloader/blob/main/images/spotify.png)
