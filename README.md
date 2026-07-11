@@ -5,4 +5,4 @@ Download from:[https://www.spotriff.com/en](https://www.spotriff.com/en)
 
 ![spotiry](https://github.com/gabrielvy610/spotify-downloader/blob/main/images/spotify_show.png)
 
-![spotiry](https://github.com/gabrielvy610/spotify-downloader/blob/main/images/spotify.png)
+![spotiry](https://github.com/gabrielvy610/spotify-downloader/blob/main/images/spotriff.png)
