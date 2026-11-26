@@ -36,8 +36,8 @@
 // @name:zh-CN   Spotify下载器 - 免费下载Spotify歌曲为MP3 - Spotriff
 // @name:zh-TW   Spotify下載器 - 免費下載Spotify歌曲為MP3 - Spotriff
 // @namespace    spotriff_userscript_v
-// @author       Spotriff.com
-// @version      1.1.1
+// @author       MatthewXY
+// @version      1.2.1
 // @icon         https://www.google.com/s2/favicons?domain=spotify.com&sz=64
 // @description  Download Spotify songs, albums, and playlists to MP3 for free with Spotriff. Fast, high-quality Spotify downloader with no registration or software installation required.
 // @description:ar    حمّل أغاني Spotify والألبومات وقوائم التشغيل بصيغة MP3 مجانًا مع Spotriff. مُحمِّل Spotify سريع وعالي الجودة دون تسجيل أو تثبيت برامج.
@@ -86,26 +86,29 @@
     'use strict';
 
     let debounceTimer = null;
-    let playerAnchorPollTimer = null;
-    let pendingPlayerAnchor = null;
 
-    function extractTrackIds() {
-        const ids = new Set();
-        document.querySelectorAll('aside a[href]').forEach((link) => {
-            const href = link.getAttribute('href');
-            if (!href) return;
-
-            const uriMatch = href.match(/spotify:track:([a-zA-Z0-9]+)/);
-            const webMatch = href.match(/track\/([a-zA-Z0-9]+)/);
-
-            if (uriMatch) ids.add(uriMatch[1]);
-            if (webMatch) ids.add(webMatch[1]);
-        });
-        return [...ids];
+    function parseTrackId(href) {
+        const match = href && href.match(/(?:spotify:track:|track\/)([a-zA-Z0-9]+)/);
+        return match ? match[1] : null;
     }
 
-    function buildDownloadUrl(trackId) {
-        return `https://www.spotriff.com/en?no=100&url=https://open.spotify.com/track/${trackId}`;
+    function firstTrackIdIn(root) {
+        if (!root) return null;
+        for (const link of root.querySelectorAll('a[href]')) {
+            const id = parseTrackId(link.getAttribute('href'));
+            if (id) return id;
+        }
+        return null;
+    }
+
+    function currentCollection() {
+        const match = location.pathname.match(/\/(album|playlist)\/([a-zA-Z0-9]+)/);
+        if (!match) return null;
+        return { type: match[1], id: match[2] };
+    }
+
+    function buildDownloadUrl(type, id) {
+        return `https://www.spotriff.com/en?no=100&url=https://open.spotify.com/${type}/${id}`;
     }
 
     function createDownloadSvg(color = '#1ed760', size = 20) {
@@ -149,6 +152,31 @@
         return button;
     }
 
+    function ensurePageButtonStyle() {
+        if (document.getElementById('spotriff-page-btn-style')) return;
+        const style = document.createElement('style');
+        style.id = 'spotriff-page-btn-style';
+        style.textContent = `
+            button[userscript-v="true"][data-spotriff-page="true"] {
+                pointer-events: auto !important;
+                position: relative !important;
+                z-index: 2 !important;
+                display: inline-flex !important;
+                align-items: center;
+                justify-content: center;
+                margin-inline: 4px;
+                cursor: pointer !important;
+                background: transparent;
+                border: 0;
+                padding: 0;
+            }
+            button[userscript-v="true"][data-spotriff-page="true"] * {
+                pointer-events: none !important;
+            }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+    }
+
 
     function openInTab(url, options = { active: true, insert: true, setParent: true }){
         if (typeof GM_openInTab === "function") {
@@ -166,93 +194,103 @@
         return style.display !== 'none' && style.visibility !== 'hidden';
     }
 
-    function findPlayerAnchor() {
-        const selectors = [
-            '[data-testid="fullscreen-mode-button"]',
-            '[data-testid="pip-toggle-button"]',
-        ];
+    function findPageAction() {
+        for (const playButton of document.querySelectorAll('[data-testid="play-button"]')) {
+            if (playButton.closest('[data-testid="tracklist-row"], [data-testid="now-playing-bar"]')) continue;
+            if (!isVisible(playButton)) continue;
 
-        for (const selector of selectors) {
-            const anchor = document.querySelector(selector);
-            if (anchor && isVisible(anchor)) return anchor;
+            let node = playButton.parentElement;
+            while (node && node !== document.body) {
+                if (node.querySelector('[data-testid="tracklist-row"]')) break;
+                const display = getComputedStyle(node).display;
+                if (node.querySelector('[data-testid="more-button"]') && (display === 'flex' || display === 'inline-flex')) {
+                    return { row: node, playButton };
+                }
+                node = node.parentElement;
+            }
         }
         return null;
     }
 
-    function stopPlayerAnchorPoll() {
-        if (!playerAnchorPollTimer) return;
-        clearTimeout(playerAnchorPollTimer);
-        playerAnchorPollTimer = null;
+    function measureSquare(button) {
+        const rect = button.getBoundingClientRect();
+        const side = Math.round(Math.min(rect.width, rect.height));
+        if (!side) return null;
+        const svg = button.querySelector('svg');
+        const svgRect = svg && svg.getBoundingClientRect();
+        const icon = svgRect && svgRect.width > 0 && svgRect.height > 0
+            ? Math.round(Math.min(svgRect.width, svgRect.height))
+            : Math.round(side * 0.45);
+        return { side, icon, radius: getComputedStyle(button).borderRadius };
     }
 
-    function getPlayerAnchor() {
-        const pollMs = 500;
-        const timeoutMs = 10000;
-
-        const anchor = findPlayerAnchor();
-        if (anchor) return Promise.resolve(anchor);
-        if (pendingPlayerAnchor) return pendingPlayerAnchor;
-
-        pendingPlayerAnchor = new Promise((resolve) => {
-            let elapsed = 0;
-            const poll = () => {
-                playerAnchorPollTimer = null;
-
-                const found = findPlayerAnchor();
-                if (found) {
-                    pendingPlayerAnchor = null;
-                    resolve(found);
-                    return;
-                }
-
-                elapsed += pollMs;
-                if (elapsed >= timeoutMs) {
-                    pendingPlayerAnchor = null;
-                    resolve(null);
-                    return;
-                }
-
-                playerAnchorPollTimer = setTimeout(poll, pollMs);
-            };
-
-            stopPlayerAnchorPoll();
-            playerAnchorPollTimer = setTimeout(poll, pollMs);
-        });
-
-        return pendingPlayerAnchor;
+    function actionButtonBox(action) {
+        const buttons = [action.playButton, action.row.querySelector('[data-testid="more-button"]')].filter(Boolean);
+        let best = null;
+        for (const button of buttons) {
+            if (!isVisible(button)) continue;
+            const box = measureSquare(button);
+            if (box && (!best || box.side > best.side)) best = box;
+        }
+        return best;
     }
 
-    async function injectPlayer() {
-        const anchor = await getPlayerAnchor();
-        if (!anchor?.parentElement) return;
-        if (anchor.parentElement.querySelector('button[userscript-v="true"]')) return;
+    function injectCollectionButton() {
+        document.querySelectorAll('[data-spotriff-player="true"]').forEach((button) => button.remove());
 
-        const button = createDownloadButton(anchor, true, 30, ()=>{
-            const ids = extractTrackIds();
-            const trackId = ids.length ? ids[0] : null;
+        const collection = currentCollection();
+        const key = collection ? `${collection.type}:${collection.id}` : '';
+        const action = collection ? findPageAction() : null;
+        const row = action && action.row;
+        const box = action && actionButtonBox(action);
 
-            if (!trackId) return;
-            openInTab(buildDownloadUrl(trackId));
+        document.querySelectorAll('[data-spotriff-page="true"]').forEach((button) => {
+            const samePage = row && row.contains(button) && button.dataset.spotriffId === key;
+            const sameSize = box && Number(button.dataset.spotriffSize) === box.side;
+            if (!samePage || !sameSize) button.remove();
         });
-        anchor.parentElement.insertBefore(button, anchor.parentElement.firstChild);
-        stopPlayerAnchorPoll();
+        if (!collection || !row || !box || row.querySelector('[data-spotriff-page="true"]')) return;
+
+        ensurePageButtonStyle();
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('userscript-v', 'true');
+        button.setAttribute('data-spotriff-page', 'true');
+        button.dataset.spotriffId = key;
+        button.dataset.spotriffSize = String(box.side);
+        button.setAttribute('aria-label', collection.type === 'album' ? 'Download album' : 'Download playlist');
+        button.style.setProperty('width', `${box.side}px`, 'important');
+        button.style.setProperty('height', `${box.side}px`, 'important');
+        button.style.setProperty('min-width', `${box.side}px`, 'important');
+        button.style.setProperty('min-height', `${box.side}px`, 'important');
+        button.style.setProperty('flex', `0 0 ${box.side}px`, 'important');
+        button.style.borderRadius = box.radius;
+        const icon = createDownloadSvg('#1ed760', box.icon);
+        icon.style.setProperty('width', `${box.icon}px`, 'important');
+        icon.style.setProperty('height', `${box.icon}px`, 'important');
+        button.appendChild(icon);
+        button.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const current = currentCollection();
+            if (!current) return;
+            openInTab(buildDownloadUrl(current.type, current.id));
+        });
+
+        const moreButton = row.querySelector('[data-testid="more-button"]');
+        if (!moreButton) {
+            row.appendChild(button);
+            return;
+        }
+        let anchor = moreButton;
+        while (anchor.parentElement && anchor.parentElement !== row) anchor = anchor.parentElement;
+        row.insertBefore(button, anchor);
     }
 
     function extractTrackIdFromElement(el) {
         const scope = el.closest('[role="row"]') || el;
-
-        for (const link of scope.querySelectorAll('a[href]')) {
-            const href = link.getAttribute('href');
-            if (!href) continue;
-
-            const uriMatch = href.match(/spotify:track:([a-zA-Z0-9]+)/);
-            if (uriMatch) return uriMatch[1];
-
-            const webMatch = href.match(/track\/([a-zA-Z0-9]+)/);
-            if (webMatch) return webMatch[1];
-        }
-
-        return null;
+        return firstTrackIdIn(scope);
     }
 
     function injectTracklist() {
@@ -272,7 +310,7 @@
 
                 const trackId = extractTrackIdFromElement(gridcell);
                 if (!trackId) return;
-                openInTab(buildDownloadUrl(trackId));
+                openInTab(buildDownloadUrl('track', trackId));
             });
 
             gridcell.insertBefore(button, gridcell.firstChild);
@@ -280,12 +318,59 @@
         });
     }
 
+    let routePath = location.pathname;
+    let routeRetryTimer = null;
+
+    function runInject() {
+        injectCollectionButton();
+        injectTracklist();
+    }
+
     function scheduleInject() {
         clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(()=>{
-            injectPlayer();
-            injectTracklist();
+        debounceTimer = setTimeout(runInject, 300);
+    }
+
+    function collectionButtonReady() {
+        const collection = currentCollection();
+        if (!collection) return true;
+        const action = findPageAction();
+        const box = action && actionButtonBox(action);
+        return !!(action && box && action.row.querySelector(`[data-spotriff-id="${collection.type}:${collection.id}"][data-spotriff-size="${box.side}"]`));
+    }
+
+    function watchRoute() {
+        clearInterval(routeRetryTimer);
+        let tries = 0;
+        routeRetryTimer = setInterval(() => {
+            tries += 1;
+            runInject();
+            if (collectionButtonReady() || tries >= 20) {
+                clearInterval(routeRetryTimer);
+                routeRetryTimer = null;
+            }
         }, 300);
+    }
+
+    function onRouteChange() {
+        if (location.pathname === routePath) return;
+        routePath = location.pathname;
+        scheduleInject();
+        watchRoute();
+    }
+
+    function watchHistory() {
+        window.addEventListener('popstate', onRouteChange);
+        ['pushState', 'replaceState'].forEach((method) => {
+            const original = history[method];
+            if (typeof original !== 'function') return;
+            history[method] = function () {
+                const result = original.apply(this, arguments);
+                onRouteChange();
+                return result;
+            };
+        });
+        setInterval(onRouteChange, 500);
     }
 
     function init() {
@@ -293,7 +378,9 @@
             childList: true,
             subtree: true
         });
+        watchHistory();
         scheduleInject();
+        watchRoute();
     }
 
     init();
